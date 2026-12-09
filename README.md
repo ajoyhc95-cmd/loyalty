@@ -11,7 +11,7 @@ Set these Vercel Project → Settings → Environment Variables for Production a
 - `DATABASE_URL`: the PostgreSQL provider's pooled connection string.
 - `SESSION_SECRET`: a unique cryptographically random value of at least 32 characters. Keep it stable across deployments.
 
-Apply the schema and create the first administrator from a trusted local machine. Use a protected production database connection for these one-time setup commands:
+The Vercel production build applies the idempotent database schema before building the app. For local development, create the schema and first administrator using a protected database connection:
 
 ```powershell
 npm run db:migrate

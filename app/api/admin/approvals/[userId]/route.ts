@@ -31,13 +31,22 @@ export async function POST(
       return NextResponse.json({ ok: true, status: "rejected" });
     }
 
+    const pendingMobile = await client.query("SELECT mobile FROM users WHERE id = $1", [user.id]);
+    const mobile = String(pendingMobile.rows[0]?.mobile ?? "").replace(/\D/g, "");
+    if (!/^[0-9]{6,15}$/.test(mobile)) throw new ApiError("The signup request has an invalid mobile number.", 422);
     const prefix = user.role === "merchant" ? "MER" : user.role === "agent" ? "AGT" : "CUS";
     const assignedUserId = `${prefix}-${randomUUID().slice(0, 8).toUpperCase()}`;
-    const accountNumber = `LA-${randomUUID().slice(0, 10).toUpperCase()}`;
+    const accountPrefix = user.role === "merchant" ? "M" : user.role === "agent" ? "A" : "C";
+    const primaryAccountNumber = `${accountPrefix}${mobile}P`;
+    const walletId = `${accountPrefix}${mobile}W`;
     await client.query("UPDATE users SET status = 'active', user_id = $1 WHERE id = $2", [assignedUserId, user.id]);
     await client.query(
       "INSERT INTO accounts (owner_user_id, account_type, account_number) VALUES ($1, $2, $3)",
-      [user.id, user.role, accountNumber],
+      [user.id, user.role, primaryAccountNumber],
+    );
+    await client.query(
+      "INSERT INTO wallets (owner_user_id, wallet_id) VALUES ($1, $2)",
+      [user.id, walletId],
     );
     if (user.role === "merchant") {
       await client.query(
@@ -46,7 +55,7 @@ export async function POST(
       );
     }
     await client.query("COMMIT");
-    return NextResponse.json({ ok: true, status: "active", userId: assignedUserId, accountNumber });
+    return NextResponse.json({ ok: true, status: "active", userId: assignedUserId, accountNumber: primaryAccountNumber, walletId });
   } catch (error) {
     await client.query("ROLLBACK");
     return errorResponse(error, "Could not update the signup request.");

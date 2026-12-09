@@ -9,8 +9,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "vercel-build": "node scripts/vercel-build.mjs",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed-admin": "node scripts/seed-admin.mjs"
   },
@@ -30,7 +32,8 @@
     "@types/react-dom": "^19.1.7",
     "eslint": "^8.57.1",
     "eslint-config-next": "15.5.6",
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
   },
   "overrides": {
     "postcss": "8.5.23",

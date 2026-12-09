@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ApiError, errorResponse, requireUser } from "@/lib/api";
 import { db } from "@/lib/db";
-import { recordLedgerTransaction } from "@/lib/ledger";
-import { parsePoints, splitPoints } from "@/lib/points";
+import { newTransactionCode, parsePoints, splitPoints } from "@/lib/points";
 
 export async function POST(request: NextRequest) {
   const auth = requireUser(request, ["agent"]);
@@ -42,16 +41,23 @@ export async function POST(request: NextRequest) {
     if (!plan.rowCount) throw new ApiError(`No point plan is configured for a ${score}% score.`, 503);
 
     const customer = await client.query(
-      `SELECT a.id AS "accountId", u.id AS "userId"
-       FROM users u JOIN accounts a ON a.owner_user_id = u.id AND a.account_type = 'customer'
-       WHERE u.status = 'active' AND (lower(u.user_id) = lower($1) OR lower(a.account_number) = lower($1))
+      `SELECT w.id AS "walletId", w.wallet_id AS "walletNumber", w.points AS "walletPoints",
+              u.id AS "userId", u.user_id AS "targetUserId"
+       FROM users u
+       JOIN wallets w ON w.owner_user_id = u.id
+       LEFT JOIN accounts a ON a.owner_user_id = u.id AND a.account_type = 'customer'
+       WHERE u.status = 'active'
+         AND (lower(u.user_id) = lower($1) OR lower(w.wallet_id) = lower($1) OR lower(a.account_number) = lower($1))
        LIMIT 1`,
       [recipient],
     );
-    const [agent, secondary] = await Promise.all([
-      client.query("SELECT id FROM accounts WHERE owner_user_id = $1 AND account_type = 'agent'", [auth.user!.id]),
-      client.query("SELECT id FROM accounts WHERE account_type = 'admin_secondary' AND owner_user_id IS NOT NULL LIMIT 1"),
-    ]);
+    const agent = await client.query(
+      "SELECT id, balance FROM accounts WHERE owner_user_id = $1 AND account_type = 'agent' FOR UPDATE",
+      [auth.user!.id],
+    );
+    const secondary = await client.query(
+      "SELECT id, balance FROM accounts WHERE account_type = 'admin_secondary' AND owner_user_id IS NOT NULL LIMIT 1 FOR UPDATE",
+    );
     if (!customer.rowCount) throw new ApiError("No active customer matches that ID or account number.", 404);
     if (!agent.rowCount || !secondary.rowCount) throw new Error("Required points accounts are missing.");
 
@@ -61,20 +67,40 @@ export async function POST(request: NextRequest) {
       Number(percentages.admin),
       Number(percentages.agent),
     ]);
-    const txn = await recordLedgerTransaction(client, {
-      category: "agent_reward_distribution",
-      points,
-      createdBy: auth.user!.id,
-      description: `${points.toFixed(2)} points · ${score}% quiz · customer ${customerShare} · admin ${adminShare} · agent ${agentShare} · ${recipient}`,
-      entries: [
-        { accountId: agent.rows[0].id, delta: -points },
-        { accountId: customer.rows[0].accountId, delta: customerShare },
-        { accountId: secondary.rows[0].id, delta: adminShare },
-        { accountId: agent.rows[0].id, delta: agentShare },
-      ],
-    });
+    const wallet = await client.query("SELECT id, wallet_id, points FROM wallets WHERE id = $1 FOR UPDATE", [customer.rows[0].walletId]);
+    if (!wallet.rowCount) throw new ApiError("The customer's Wallet is missing.", 500);
+    const agentBalance = Number(agent.rows[0].balance);
+    const secondaryBalance = Number(secondary.rows[0].balance);
+    const customerWalletBalance = Number(wallet.rows[0].points);
+    const nextAgentBalance = Number((agentBalance - points + agentShare).toFixed(2));
+    if (nextAgentBalance < 0) throw new ApiError("Insufficient Agent points balance.", 409);
+    const nextSecondaryBalance = Number((secondaryBalance + adminShare).toFixed(2));
+    const nextCustomerWalletBalance = Number((customerWalletBalance + customerShare).toFixed(2));
+    await client.query("UPDATE accounts SET balance = $1 WHERE id = $2", [nextAgentBalance, agent.rows[0].id]);
+    await client.query("UPDATE accounts SET balance = $1 WHERE id = $2", [nextSecondaryBalance, secondary.rows[0].id]);
+    await client.query("UPDATE wallets SET points = $1 WHERE id = $2", [nextCustomerWalletBalance, wallet.rows[0].id]);
+
+    const transactionCode = newTransactionCode();
+    const pointTransaction = await client.query(
+      `INSERT INTO point_transactions (transaction_code, category, points, created_by, description)
+       VALUES ($1, 'agent_reward_distribution', $2, $3, $4) RETURNING id`,
+      [transactionCode, points, auth.user!.id, `${points.toFixed(2)} points · ${score}% quiz · customer ${customerShare} · admin ${adminShare} · agent ${agentShare} · ${recipient}`],
+    );
+    await client.query(
+      `INSERT INTO ledger_entries (transaction_id, account_id, points_delta, balance_after)
+       VALUES
+         ($1, $2, $3, $4),
+         ($1, $5, $6, $7)`,
+      [pointTransaction.rows[0].id, agent.rows[0].id, -points + agentShare, nextAgentBalance, secondary.rows[0].id, adminShare, nextSecondaryBalance],
+    );
+    await client.query(
+      `INSERT INTO wallet_transactions
+       (wallet_transaction_id, from_user, to_user, wallet_transaction_date, points_transfered, points_balance, category, destination_wallet_id, created_by)
+       VALUES ($1, $2, $3, NOW(), $4, $5, 'agent_reward', $6, $7)`,
+      [transactionCode, auth.user!.userId, customer.rows[0].targetUserId ?? customer.rows[0].walletNumber, customerShare, nextCustomerWalletBalance, wallet.rows[0].id, auth.user!.id],
+    );
     await client.query("COMMIT");
-    return NextResponse.json({ ok: true, score, customerShare, adminShare, agentShare, transactionCode: txn.transactionCode });
+    return NextResponse.json({ ok: true, score, customerShare, adminShare, agentShare, transactionCode });
   } catch (error) {
     await client.query("ROLLBACK");
     return errorResponse(error, "Could not distribute reward points.");

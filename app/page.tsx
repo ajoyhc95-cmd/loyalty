@@ -12,14 +12,19 @@ type Plan = { score: number; customer: number | string; admin: number | string; 
 type Person = { name: string; userId: string; role: Role; shopName?: string; accountNumber?: string };
 type Pending = { id: string; name: string; email: string; role: Role; mobile: string; address?: string; examNumber?: string; marks?: number | string; approvalNumber?: string; shopName?: string };
 type Recent = { transactionCode: string; category: string; points: number | string; description: string; createdAt: string; pointsDelta: number | string; balanceAfter: number | string };
+type Wallet = { walletId: string; points: number | string };
+type WalletRecent = { transactionCode: string; category: string; points: number | string; fromUser: string; toUser: string; createdAt: string; balanceAfter: number | string; chargePoints: number | string };
 type Action = (path: string, payload: unknown, success: string) => Promise<Record<string, unknown> | null>;
 type DashboardData = {
   user: { id: string; email: string; name: string; role: Role; userId: string; generateIdCard?: boolean; photoDataUrl?: string | null; shopName?: string | null; shopAddress?: string | null };
   accounts: Account[];
   recent: Recent[];
+  wallet?: Wallet | null;
+  walletRecent?: WalletRecent[];
   people: Person[];
   pending?: Pending[];
   plans: Plan[];
+  charges?: { customer: number | string; merchant: number | string; agent: number | string };
   questions?: Question[];
   primaryBalance?: number;
   issuanceAlert?: boolean;
@@ -178,6 +183,7 @@ export default function Home() {
             <article className="stat-card"><div className="stat-icon violet-icon">◎</div><p className="stat-label">Network accounts</p><strong className="stat-value">{data.people.length}</strong><p className="stat-foot">Active agents, merchants, and customers</p></article>
           </> : <>
             <article className="stat-card"><div className="stat-icon mint-icon">↗</div><p className="stat-label">Transactions</p><strong className="stat-value">{data.recent.length}</strong><p className="stat-foot">Latest account activity</p></article>
+            <article className="stat-card"><div className="stat-icon gold-icon">◎</div><p className="stat-label">Wallet balance</p><strong className="stat-value">{points(data.wallet?.points)} <span>pts</span></strong><p className="stat-foot">{data.wallet?.walletId ?? "Wallet not assigned"}</p></article>
             <article className="stat-card"><div className="stat-icon violet-icon">◎</div><p className="stat-label">Partners</p><strong className="stat-value">{data.people.filter((person) => person.role !== user.role).length}</strong><p className="stat-foot">In your loyalty network</p></article>
           </>}
         </section>
@@ -187,6 +193,8 @@ export default function Home() {
             {user.role === "admin" && <AdminActions data={data} busy={busy} action={action} />}
             {user.role === "agent" && <AgentActions data={data} busy={busy} action={action} />}
             {(user.role === "customer" || user.role === "merchant") && <TransferPanel role={user.role} busy={busy} action={action} />}
+            {user.role !== "admin" && <WalletTransferPanel role={user.role} wallet={data.wallet} busy={busy} action={action} />}
+            {user.role !== "admin" && <WalletActivity wallet={data.wallet} rows={data.walletRecent ?? []} />}
             <section className="panel activity-panel">
               <div className="panel-header"><div><p className="eyebrow">Account</p><h2>Recent activity</h2></div><span className="panel-count">{data.recent.length} latest</span></div>
               {data.recent.length === 0 ? <EmptyState title="No activity yet" text="Your points activity will appear here." /> : <div className="table-scroll"><table><thead><tr><th>Transaction</th><th>Type</th><th>Date</th><th>Points</th><th>Balance</th></tr></thead><tbody>
@@ -196,7 +204,7 @@ export default function Home() {
           </div>
 
           <aside className="side-column">
-            {user.generateIdCard !== false && user.userId && ownAccount && <IdCard user={user} account={ownAccount} />}
+            {user.generateIdCard !== false && user.userId && ownAccount && <IdCard user={user} account={ownAccount} wallet={data.wallet} />}
             <section className="panel partners-panel">
               <div className="panel-header"><div><p className="eyebrow">Explore</p><h2>Partner network</h2></div><span className="panel-count">{data.people.length}</span></div>
               {data.people.length === 0 ? <EmptyState title="No partners yet" text="Approved members will show here." /> : <div className="partner-list">
@@ -264,6 +272,7 @@ function AuthScreen({ mode, setMode, onSubmit, busy, message, error }: {
 
 function AdminActions({ data, busy, action }: { data: DashboardData; busy: boolean; action: Action }) {
   const [plans, setPlans] = useState<Plan[]>(data.plans);
+  const [charges, setCharges] = useState(data.charges ?? { customer: 3, merchant: 1, agent: 2 });
   const [couponResult, setCouponResult] = useState<Array<{ code: string; points: number }>>([]);
   return <>
     <section className="panel">
@@ -272,8 +281,8 @@ function AdminActions({ data, busy, action }: { data: DashboardData; busy: boole
         <form className="action-card" onSubmit={async (event) => { event.preventDefault(); const formElement = event.currentTarget; const amount = new FormData(formElement).get("points"); if (await action("/api/points/issue", { points: amount }, "Points issued to Primary Account.")) formElement.reset(); }}>
           <div className="action-icon mint-icon">＋</div><h3>Issue to Primary</h3><p>Record newly issued points in the primary reserve.</p><label>Points<input name="points" type="number" min="0.01" step="0.01" required placeholder="e.g. 1,000" /></label><button className="button button-primary" disabled={busy}>Issue points</button>
         </form>
-        <form className="action-card" onSubmit={async (event) => { event.preventDefault(); const formElement = event.currentTarget; const form = new FormData(formElement); if (await action("/api/transfer", { recipient: form.get("recipient"), points: form.get("points") }, "Points transferred.")) formElement.reset(); }}>
-          <div className="action-icon violet-icon">↗</div><h3>Distribute points</h3><p>Move points from Primary to an approved member.</p><label>Member ID or account number<input name="recipient" required placeholder="CUS-… or LA-…" /></label><label>Points<input name="points" type="number" min="0.01" step="0.01" required /></label><button className="button button-dark" disabled={busy}>Transfer points</button>
+        <form className="action-card" onSubmit={async (event) => { event.preventDefault(); const formElement = event.currentTarget; const form = new FormData(formElement); if (await action("/api/transfer", { recipient: form.get("recipient"), points: form.get("points"), destination: form.get("destination") }, "Points transferred.")) formElement.reset(); }}>
+          <div className="action-icon violet-icon">↗</div><h3>Distribute points</h3><p>Move points from Primary to an approved member.</p><label>Member ID or account number<input name="recipient" required placeholder="CUS-… or C7909039722W" /></label><label>Destination<select name="destination" defaultValue="primary"><option value="primary">Primary Account</option><option value="wallet">Wallet</option></select></label><label>Points<input name="points" type="number" min="0.01" step="0.01" required /></label><button className="button button-dark" disabled={busy}>Transfer points</button>
         </form>
         <form className="action-card" onSubmit={async (event) => { event.preventDefault(); const formElement = event.currentTarget; const form = new FormData(formElement); const result = await action("/api/coupons/generate", { points: form.get("points"), quantity: form.get("quantity") }, "Coupons generated."); if (result) setCouponResult(result.coupons as Array<{ code: string; points: number }>); formElement.reset(); }}>
           <div className="action-icon gold-icon">▦</div><h3>Create product coupons</h3><p>Generate one-time QR coupons for agent redemption.</p><label>Points per coupon<input name="points" type="number" min="0.01" step="0.01" required /></label><label>Quantity<input name="quantity" type="number" min="1" max="50" defaultValue="1" required /></label><button className="button button-outline" disabled={busy}>Generate coupons</button>
@@ -284,7 +293,10 @@ function AdminActions({ data, busy, action }: { data: DashboardData; busy: boole
         <div className="panel-header"><div><p className="eyebrow">Configurable distribution</p><h3>Quiz reward plan</h3></div></div>
         <p className="form-caption">Each row must total 100%. The quiz score is calculated on the server from four answers.</p>
         <div className="table-scroll"><table className="plan-table"><thead><tr><th>Correct</th><th>Customer %</th><th>Admin %</th><th>Agent %</th></tr></thead><tbody>{plans.map((plan, index) => <tr key={plan.score}><td><strong>{plan.score}%</strong></td>{(["customer", "admin", "agent"] as const).map((key) => <td key={key}><input aria-label={`${plan.score}% correct ${key} share`} type="number" min="0" max="100" step="0.01" value={plan[key]} onChange={(event) => setPlans((current) => current.map((row, i) => i === index ? { ...row, [key]: event.target.value } : row))} /></td>)}</tr>)}</tbody></table></div>
-        <button className="button button-primary" disabled={busy} onClick={() => void action("/api/admin/plans", { plans }, "Reward plans saved.")}>Save plan</button>
+        <div className="plan-editor"><div className="panel-header"><div><p className="eyebrow">Wallet to Primary</p><h3>Role transfer charges</h3></div></div><div className="action-grid">
+          {(["customer", "merchant", "agent"] as const).map((role) => <label key={role}>{titleCase(role)} charge (%)<input type="number" min="0" max="100" step="0.01" value={charges[role]} onChange={(event) => setCharges((current) => ({ ...current, [role]: event.target.value }))} /></label>)}
+        </div></div>
+        <button className="button button-primary" disabled={busy} onClick={() => void action("/api/admin/plans", { plans, charges }, "Reward plans and Wallet charges saved.")}>Save plan</button>
       </div>
     </section>
   </>;
@@ -335,19 +347,46 @@ function TransferPanel({ role, busy, action }: { role: "customer" | "merchant"; 
   </section>;
 }
 
+function WalletTransferPanel({ role, wallet, busy, action }: { role: Exclude<Role, "admin">; wallet?: Wallet | null; busy: boolean; action: Action }) {
+  return <section className="panel">
+    <div className="panel-header"><div><p className="eyebrow">Wallet</p><h2>Move points</h2></div></div>
+    <p className="form-caption">Primary Account → Wallet is free. Wallet → Primary Account uses the {titleCase(role)} charge configured by the Admin.</p>
+    <form className="transfer-form" onSubmit={async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      if (await action("/api/wallet/transfer", { points: form.get("points"), direction: form.get("direction") }, "Wallet transfer complete.")) event.currentTarget.reset();
+    }}>
+      <label>Direction<select name="direction" defaultValue="primary_to_wallet"><option value="primary_to_wallet">Primary Account → Wallet</option><option value="wallet_to_primary">Wallet → Primary Account</option></select></label>
+      <label>Points<input name="points" type="number" min="0.01" step="0.01" required placeholder="0.00" /></label>
+      <p className="field-note">Wallet: {wallet?.walletId ?? "Not assigned"} · Balance: {points(wallet?.points)} pts</p>
+      <button className="button button-primary" disabled={busy || !wallet}>Transfer between accounts</button>
+    </form>
+  </section>;
+}
+
+function WalletActivity({ wallet, rows }: { wallet?: Wallet | null; rows: WalletRecent[] }) {
+  return <section className="panel activity-panel">
+    <div className="panel-header"><div><p className="eyebrow">Wallet</p><h2>Wallet transactions</h2></div><span className="panel-count">{wallet?.walletId ?? "No wallet"} · {points(wallet?.points)} pts</span></div>
+    {rows.length === 0 ? <EmptyState title="No Wallet activity yet" text="Wallet transfers and credits will appear here." /> : <div className="table-scroll"><table><thead><tr><th>Transaction</th><th>Type</th><th>Date</th><th>Points</th><th>Charge</th><th>Balance</th></tr></thead><tbody>
+      {rows.map((row) => <tr key={`${row.transactionCode}-${row.createdAt}`}><td><strong>{row.transactionCode}</strong><span className="table-sub">{row.fromUser} → {row.toUser}</span></td><td>{titleCase(row.category)}</td><td>{new Date(row.createdAt).toLocaleDateString("en-IN")}</td><td>{points(row.points)}</td><td>{points(row.chargePoints)}</td><td>{points(row.balanceAfter)}</td></tr>)}
+    </tbody></table></div>}
+  </section>;
+}
+
 function PendingApprovals({ pending, busy, action }: { pending: Pending[]; busy: boolean; action: Action }) {
   return <section className="panel approvals-panel"><div className="panel-header"><div><p className="eyebrow">Review requests</p><h2>Pending approvals</h2></div><span className="panel-count">{pending.length}</span></div>
     {pending.length === 0 ? <EmptyState title="All caught up" text="There are no signup requests waiting for review." /> : <div className="approval-list">{pending.map((request) => <div className="approval-item" key={request.id}><div className="partner-avatar pending-avatar">{request.name.slice(0, 1).toUpperCase()}</div><div className="approval-info"><strong>{request.name}</strong><span>{titleCase(request.role)}{request.shopName ? ` · ${request.shopName}` : ""}</span><span>{request.email}{request.mobile ? ` · ${request.mobile}` : ""}</span><span>{request.examNumber ? `Exam ${request.examNumber} · Marks ${points(request.marks)}` : `Approval ${request.approvalNumber ?? "not provided"}`}</span><span>{request.address || "No address provided"}</span></div><div className="approval-actions"><button className="button button-small button-primary" disabled={busy} onClick={() => void action(`/api/admin/approvals/${request.id}`, { decision: "approve" }, "Request approved. A user ID and points account were created.")}>Approve</button><button className="button button-small button-outline" disabled={busy} onClick={() => void action(`/api/admin/approvals/${request.id}`, { decision: "reject" }, "Request rejected.")}>Reject</button></div></div>)}</div>}
   </section>;
 }
 
-function IdCard({ user, account }: { user: DashboardData["user"]; account: Account }) {
+function IdCard({ user, account, wallet }: { user: DashboardData["user"]; account: Account; wallet?: Wallet | null }) {
+  const qrValue = user.role === "agent" ? account.accountNumber : wallet?.walletId ?? account.accountNumber;
   return <section className="id-card-panel">
     <div className="panel-header no-print"><div><p className="eyebrow">Your membership</p><h2>Digital ID card</h2></div><button className="button button-outline button-small" onClick={() => window.print()}>Print card</button></div>
     <div className="member-card print-card">
       <div className="member-card-head"><span className="member-brand"><span className="brand-mark">L</span> LoyaltyLoop</span><span className="member-type">{titleCase(user.role)}</span></div>
       <div className="member-card-body">{user.photoDataUrl ? <img className="member-photo member-photo-image" src={user.photoDataUrl} alt={`${user.name} profile`} /> : <div className="member-photo">{user.name.slice(0, 1).toUpperCase()}</div>}<div className="member-info"><span className="member-label">MEMBER</span><strong>{user.name}</strong><span>{user.userId}</span><code>{account.accountNumber}</code></div></div>
-      <div className="member-card-code"><QrCode value={account.accountNumber} label={`Membership QR for ${user.name}`} /><span>Scan to identify account</span></div>
+      <div className="member-card-code"><QrCode value={qrValue} label={`Membership QR for ${user.name}`} /><span>{qrValue === wallet?.walletId ? "Wallet QR" : "Primary Account QR"}</span></div>
     </div>
   </section>;
 }

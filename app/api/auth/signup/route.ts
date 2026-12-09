@@ -20,6 +20,7 @@ export async function POST(request: NextRequest) {
   }
   if (password.length < 12 || password.length > 128) return jsonError("Password must contain between 12 and 128 characters.");
   if (mobile.length > 30) return jsonError("Mobile number is too long.");
+  if (!/^[0-9]{6,15}$/.test(mobile)) return jsonError("Enter a valid mobile number containing 6 to 15 digits.");
   if (typeof data.fatherName === "string" && data.fatherName.length > 100) return jsonError("Father's name is too long.");
   if (typeof data.address === "string" && data.address.length > 500) return jsonError("Address is too long.");
   if (typeof data.dateOfBirth === "string" && data.dateOfBirth) {

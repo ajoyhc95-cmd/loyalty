@@ -31,6 +31,32 @@ CREATE TABLE IF NOT EXISTS accounts (
   UNIQUE (owner_user_id, account_type)
 );
 
+CREATE TABLE IF NOT EXISTS wallets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL UNIQUE REFERENCES users(id),
+  wallet_id TEXT NOT NULL UNIQUE,
+  points NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (points >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS wallet_transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wallet_transaction_id TEXT NOT NULL UNIQUE,
+  from_user TEXT NOT NULL,
+  to_user TEXT NOT NULL,
+  wallet_transaction_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  points_transfered NUMERIC(14,2) NOT NULL CHECK (points_transfered > 0),
+  points_balance NUMERIC(14,2) NOT NULL CHECK (points_balance >= 0),
+  category TEXT NOT NULL,
+  source_wallet_id UUID REFERENCES wallets(id),
+  destination_wallet_id UUID REFERENCES wallets(id),
+  charge_points NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (charge_points >= 0),
+  created_by UUID REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS wallet_transactions_owner_date
+  ON wallet_transactions (wallet_transaction_date DESC);
+
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_singleton_admin_types
   ON accounts (account_type)
   WHERE owner_user_id IS NULL;
@@ -99,6 +125,13 @@ CREATE TABLE IF NOT EXISTS system_settings (
 
 INSERT INTO system_settings (setting_key, setting_value)
 VALUES ('lifetime_primary_issuance', 0)
+ON CONFLICT (setting_key) DO NOTHING;
+
+INSERT INTO system_settings (setting_key, setting_value)
+VALUES
+  ('customer_wallet_to_primary_charge', 3),
+  ('merchant_wallet_to_primary_charge', 1),
+  ('agent_wallet_to_primary_charge', 2)
 ON CONFLICT (setting_key) DO NOTHING;
 
 INSERT INTO plans

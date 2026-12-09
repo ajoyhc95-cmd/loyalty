@@ -7,7 +7,7 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
   const user = auth.user!;
   try {
-    const [profile, accounts, recent, people, pending, settings, plans, questions] = await Promise.all([
+    const [profile, accounts, recent, wallet, walletRecent, people, pending, settings, plans, charges, questions] = await Promise.all([
       db.query(
         `SELECT u.photo_url AS "photoDataUrl", s.shop_name AS "shopName", s.address AS "shopAddress"
          FROM users u LEFT JOIN shops s ON s.owner_user_id = u.id
@@ -30,6 +30,21 @@ export async function GET(request: NextRequest) {
         [user.id, user.role],
       ),
       db.query(
+        `SELECT id, wallet_id AS "walletId", points
+         FROM wallets WHERE owner_user_id = $1`,
+        [user.id],
+      ),
+      db.query(
+        `SELECT wallet_transaction_id AS "transactionCode", category, points_transfered AS points,
+                from_user AS "fromUser", to_user AS "toUser", wallet_transaction_date AS "createdAt",
+                points_balance AS "balanceAfter", charge_points AS "chargePoints"
+         FROM wallet_transactions
+         WHERE source_wallet_id IN (SELECT id FROM wallets WHERE owner_user_id = $1)
+            OR destination_wallet_id IN (SELECT id FROM wallets WHERE owner_user_id = $1)
+         ORDER BY wallet_transaction_date DESC LIMIT 12`,
+        [user.id],
+      ),
+      db.query(
         `SELECT u.name, u.user_id AS "userId", u.role, u.shop_name AS "shopName", a.account_number AS "accountNumber"
          FROM users u LEFT JOIN accounts a ON a.owner_user_id = u.id
          WHERE u.status = 'active' AND u.role <> 'admin' ORDER BY u.name LIMIT 100`,
@@ -44,6 +59,9 @@ export async function GET(request: NextRequest) {
         ? db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'lifetime_primary_issuance'")
         : Promise.resolve({ rows: [] }),
       db.query("SELECT correct_answers_percentage AS score, customer_percentage AS customer, admins_commission_percentage AS admin, agents_commission_percentage AS agent FROM plans ORDER BY correct_answers_percentage"),
+      user.role === "admin"
+        ? db.query("SELECT setting_key AS key, setting_value AS value FROM system_settings WHERE setting_key IN ('customer_wallet_to_primary_charge', 'merchant_wallet_to_primary_charge', 'agent_wallet_to_primary_charge')")
+        : Promise.resolve({ rows: [] }),
       user.role === "agent" ? db.query("SELECT id, question, answers FROM questions WHERE active = TRUE ORDER BY id LIMIT 4") : Promise.resolve({ rows: [] }),
     ]);
 
@@ -62,9 +80,12 @@ export async function GET(request: NextRequest) {
         user: { ...user, ...profile.rows[0] },
         accounts: accounts.rows,
         recent: recent.rows,
+        wallet: wallet.rows[0] ?? null,
+        walletRecent: walletRecent.rows,
         people: people.rows,
         pending: pending.rows,
         plans: plans.rows,
+        charges: Object.fromEntries(charges.rows.map((row) => [row.key.replace("_wallet_to_primary_charge", ""), Number(row.value)])),
         primaryBalance: Number(sums.rows[0]?.primary_balance ?? 0),
         issuanceAlert: primaryTotal > otherTotal,
         lifetimeIssued: primaryTotal,
@@ -75,6 +96,8 @@ export async function GET(request: NextRequest) {
       user: { ...user, ...profile.rows[0] },
       accounts: accounts.rows,
       recent: recent.rows,
+      wallet: wallet.rows[0] ?? null,
+      walletRecent: walletRecent.rows,
       people: people.rows,
       plans: plans.rows,
       questions: questions.rows,
