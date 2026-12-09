@@ -88,16 +88,14 @@ export async function POST(request: NextRequest) {
           : `Wallet to Primary Account · ${wallet.wallet_id} -> ${primary.account_number} · charge ${charge.toFixed(2)}`,
       ],
     );
-    await client.query(
-      `INSERT INTO ledger_entries (transaction_id, account_id, points_delta, balance_after)
-       VALUES ($1, $2, $3, $4)`,
-      [
-        pointTransaction.rows[0].id,
-        primary.id,
-        direction === "primary_to_wallet" ? -points : netPoints,
-        nextPrimaryBalance,
-      ],
-    );
+    const primaryDelta = direction === "primary_to_wallet" ? -points : netPoints;
+    if (primaryDelta !== 0) {
+      await client.query(
+        `INSERT INTO ledger_entries (transaction_id, account_id, points_delta, balance_after)
+         VALUES ($1, $2, $3, $4)`,
+        [pointTransaction.rows[0].id, primary.id, primaryDelta, nextPrimaryBalance],
+      );
+    }
     if (secondaryId) {
       const secondaryBalance = await client.query("SELECT balance FROM accounts WHERE id = $1", [secondaryId]);
       await client.query(
